@@ -8,3 +8,7 @@
 
 # Downloaded test ROMs (fetch via scripts/fetch_test_roms.sh)
 crates/gb-core/tests/roms/
+
+conv
+.gitignore
+gitignore_reset
