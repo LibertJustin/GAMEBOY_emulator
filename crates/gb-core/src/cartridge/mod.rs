@@ -1,15 +1,24 @@
 pub mod mbc1;
+pub mod mbc2;
+pub mod mbc3;
+pub mod mbc5;
 pub mod rom_only;
 
 use serde::{Deserialize, Serialize};
 
 use mbc1::Mbc1;
+use mbc2::Mbc2;
+use mbc3::Mbc3;
+use mbc5::Mbc5;
 use rom_only::RomOnly;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum Mapper {
     RomOnly(RomOnly),
     Mbc1(Mbc1),
+    Mbc2(Mbc2),
+    Mbc3(Mbc3),
+    Mbc5(Mbc5),
 }
 
 /// Loaded Game Boy cartridge with header metadata and active MBC mapper.
@@ -46,6 +55,9 @@ impl Cartridge {
         let mapper = match cartridge_type {
             0x00 | 0x08 | 0x09 => Mapper::RomOnly(RomOnly::new(rom, ram_size)),
             0x01..=0x03 => Mapper::Mbc1(Mbc1::new(rom, ram_size)),
+            0x05 | 0x06 => Mapper::Mbc2(Mbc2::new(rom)),
+            0x0F..=0x13 => Mapper::Mbc3(Mbc3::new(rom, ram_size)),
+            0x19..=0x1E => Mapper::Mbc5(Mbc5::new(rom, ram_size)),
             other => {
                 return Err(format!("Unsupported cartridge type: 0x{other:02X}"));
             }
@@ -59,10 +71,19 @@ impl Cartridge {
         })
     }
 
+    pub fn tick(&mut self, t_cycles: u16) {
+        if let Mapper::Mbc3(m) = &mut self.mapper {
+            m.tick(t_cycles);
+        }
+    }
+
     pub fn read_rom(&self, addr: u16) -> u8 {
         match &self.mapper {
             Mapper::RomOnly(m) => m.read_rom(addr),
             Mapper::Mbc1(m) => m.read_rom(addr),
+            Mapper::Mbc2(m) => m.read_rom(addr),
+            Mapper::Mbc3(m) => m.read_rom(addr),
+            Mapper::Mbc5(m) => m.read_rom(addr),
         }
     }
 
@@ -70,6 +91,9 @@ impl Cartridge {
         match &mut self.mapper {
             Mapper::RomOnly(m) => m.write_rom(addr, val),
             Mapper::Mbc1(m) => m.write_rom(addr, val),
+            Mapper::Mbc2(m) => m.write_rom(addr, val),
+            Mapper::Mbc3(m) => m.write_rom(addr, val),
+            Mapper::Mbc5(m) => m.write_rom(addr, val),
         }
     }
 
@@ -77,6 +101,9 @@ impl Cartridge {
         match &self.mapper {
             Mapper::RomOnly(m) => m.read_ram(addr),
             Mapper::Mbc1(m) => m.read_ram(addr),
+            Mapper::Mbc2(m) => m.read_ram(addr),
+            Mapper::Mbc3(m) => m.read_ram(addr),
+            Mapper::Mbc5(m) => m.read_ram(addr),
         }
     }
 
@@ -84,6 +111,9 @@ impl Cartridge {
         match &mut self.mapper {
             Mapper::RomOnly(m) => m.write_ram(addr, val),
             Mapper::Mbc1(m) => m.write_ram(addr, val),
+            Mapper::Mbc2(m) => m.write_ram(addr, val),
+            Mapper::Mbc3(m) => m.write_ram(addr, val),
+            Mapper::Mbc5(m) => m.write_ram(addr, val),
         }
     }
 
@@ -94,6 +124,9 @@ impl Cartridge {
         let ram = match &self.mapper {
             Mapper::RomOnly(m) => m.ram(),
             Mapper::Mbc1(m) => m.ram(),
+            Mapper::Mbc2(m) => m.ram(),
+            Mapper::Mbc3(m) => m.ram(),
+            Mapper::Mbc5(m) => m.ram(),
         };
         if ram.is_empty() {
             None
@@ -109,6 +142,9 @@ impl Cartridge {
         match &mut self.mapper {
             Mapper::RomOnly(m) => m.load_ram(data),
             Mapper::Mbc1(m) => m.load_ram(data),
+            Mapper::Mbc2(m) => m.load_ram(data),
+            Mapper::Mbc3(m) => m.load_ram(data),
+            Mapper::Mbc5(m) => m.load_ram(data),
         }
     }
 }

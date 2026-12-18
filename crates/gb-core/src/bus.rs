@@ -133,6 +133,7 @@ impl Bus {
 
     fn tick_t_cycles(&mut self, t: u16) {
         self.total_t_cycles += t as u64;
+        self.cartridge.tick(t);
         if let Some(irq) = self.timer.tick(t) {
             self.interrupts.request(irq);
         }
