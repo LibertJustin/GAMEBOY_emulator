@@ -259,7 +259,11 @@ Verified hardware test suites:
 
 ## 12. Building & Running
 
+Launch with a ROM from the terminal, or launch with no arguments to open the **Home Launcher** (`Enter` or `O` opens a native OS file picker; `F2` or `Cmd+O` / `Ctrl+O` switches ROMs anytime in-game):
+
 ```sh
+cargo run --release -p gb-desktop
+# or directly with a ROM:
 cargo run --release -p gb-desktop -- path/to/rom.gb
 ```
 
@@ -270,7 +274,7 @@ gb-desktop [ROM] [OPTIONS]
   --scale <1..8>         Window integer scale factor (default: 4)
   --palette <NAME>       Color palette: classic | pocket | light | bgb (default: classic)
   --layout <LAYOUT>      Keyboard layout: auto | azerty | qwerty | qwertz (default: auto)
-  --keybinds <PATH>      Path to persistent keybindings TOML file (default: keybinds.toml)
+  --keybinds <PATH>      Path to persistent keybindings TOML file
   --bind <ACTION=KEYS>   Override any binding (e.g. --bind up=Z,Up --bind b=W)
   --configure-keys       Open the interactive on-screen keybind configurator
   --print-keys           Print the resolved keybindings TOML and exit
@@ -307,4 +311,37 @@ gb-desktop [ROM] [OPTIONS]
 | **Mute / Unmute Audio** | `M` | `M` |
 | **Quick Save / Load State** | `F5` / `F9` | `F5` / `F9` |
 | **Keybind Configurator** | `F1` | `F1` |
+| **Open / Switch ROM** | `F2` / `Cmd+O` / `Ctrl+O` | `F2` / `Cmd+O` / `Ctrl+O` |
 | **Save `.sav` and Exit** | `Esc` | `Esc` |
+
+---
+
+## 13. Standalone Packaging & Publishing Releases
+
+### Build Standalone macOS App (`.app`, `.zip`, `.dmg`)
+
+```sh
+./scripts/package_macos.sh v0.1.0
+```
+
+Produces a universal (`arm64` + `x86_64`) ad-hoc signed `dist/Game Boy Emulator.app`, `dist/GameBoyEmulator-v0.1.0-macos-universal.zip`, and `dist/GameBoyEmulator-v0.1.0-macos-universal.dmg`.
+
+### Cross-Compile Standalone Windows `x86_64` Package
+
+```sh
+./scripts/package_windows.sh v0.1.0
+```
+
+Produces `dist/GameBoyEmulator-v0.1.0-windows-x86_64.zip` containing `GameBoyEmulator.exe` (GUI subsystem, no background console window).
+
+### Publish a GitHub Release
+
+Push a `v*` tag to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds both macOS and Windows binaries and publishes the GitHub Release with `SHA256SUMS.txt`:
+
+```sh
+git push origin main
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Alternatively, you can upload the locally built files from `dist/` (`GameBoyEmulator-v0.1.0-macos-universal.dmg`, `GameBoyEmulator-v0.1.0-macos-universal.zip`, `GameBoyEmulator-v0.1.0-windows-x86_64.zip`, and `SHA256SUMS.txt`) directly in GitHub's **Releases → Draft a new release** UI.

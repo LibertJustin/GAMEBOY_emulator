@@ -146,6 +146,49 @@ impl KeybindMenu {
     }
 }
 
+/// Renders the standalone Home Launcher screen when no ROM is currently loaded.
+pub fn render_home_screen(
+    layout_name: &str,
+    muted: bool,
+    status_msg: Option<&str>,
+    shades_out: &mut [u8],
+) {
+    shades_out.fill(0);
+
+    // Header
+    fill_rect(shades_out, 0, 0, SCREEN_WIDTH, 22, 3);
+    draw_text(shades_out, 22, 7, "GAME BOY (DMG-01)", 0);
+
+    // Decorative inner frame
+    fill_rect(shades_out, 8, 30, SCREEN_WIDTH - 16, 2, 2);
+    fill_rect(shades_out, 8, 120, SCREEN_WIDTH - 16, 2, 2);
+
+    // Main call-to-action box
+    fill_rect(shades_out, 14, 38, SCREEN_WIDTH - 28, 24, 3);
+    draw_text(shades_out, 28, 42, "[ENTER] OR [O]", 0);
+    draw_text(shades_out, 28, 52, "OPEN .GB ROM...", 1);
+
+    // Quick controls
+    draw_text(shades_out, 18, 72, "[F1] KEYBINDS", 3);
+    draw_text(shades_out, 18, 84, "[P]  PALETTE", 3);
+    let audio_line = if muted {
+        "[M]  AUDIO: MUTED"
+    } else {
+        "[M]  AUDIO: ON"
+    };
+    draw_text(shades_out, 18, 96, audio_line, 3);
+    draw_text(shades_out, 18, 108, "[ESC] QUIT", 2);
+
+    // Footer bar
+    fill_rect(shades_out, 0, 128, SCREEN_WIDTH, 16, 3);
+    let footer = if let Some(msg) = status_msg {
+        truncate_str(&msg.to_ascii_uppercase(), 25)
+    } else {
+        truncate_str(&format!("LAYOUT: {layout_name}  F2:OPEN"), 25)
+    };
+    draw_text(shades_out, 4, 133, &footer, 0);
+}
+
 fn truncate_str(s: &str, max_len: usize) -> String {
     if s.chars().count() <= max_len {
         s.to_string()
@@ -246,6 +289,9 @@ const fn glyph_5x7(ch: char) -> [u8; 7] {
         ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
         ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
         _ => [0x00; 7],
     }
 }

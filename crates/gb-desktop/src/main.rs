@@ -1,4 +1,7 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
+mod dialog;
 mod input;
 mod overlay;
 mod palette;
@@ -8,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use gb_core::{Cartridge, GameBoy, SCREEN_HEIGHT, SCREEN_WIDTH};
-use minifb::{Scale, Window, WindowOptions};
+use minifb::{Key, KeyRepeat, Scale, Window, WindowOptions};
 
 use audio::AudioOutput;
 use input::{Action, KeybindConfig, KeyboardLayout, LayoutChoice};
@@ -20,7 +23,7 @@ const FRAME_DURATION: Duration = Duration::from_nanos(16_742_706); // ~59.7275 H
 #[derive(Parser, Debug)]
 #[command(name = "gb-desktop", about = "Game Boy (DMG-01) Emulator")]
 struct Args {
-    /// Path to a .gb ROM file (optional with --configure-keys or --print-keys)
+    /// Path to a .gb ROM file (optional; opens Home Launcher if omitted)
     rom: Option<PathBuf>,
 
     /// Window integer scale factor (1..8)
@@ -36,8 +39,8 @@ struct Args {
     layout: LayoutChoice,
 
     /// Path to persistent keybindings TOML file
-    #[arg(long, default_value = "keybinds.toml")]
-    keybinds: PathBuf,
+    #[arg(long)]
+    keybinds: Option<PathBuf>,
 
     /// Override a keybinding (repeatable, e.g. --bind up=Z,Up --bind b=W)
     #[arg(long = "bind", value_name = "ACTION=KEYS")]
@@ -64,6 +67,13 @@ struct Args {
     doctor: bool,
 }
 
+struct LoadedGame {
+    gb: GameBoy,
+    sav_path: PathBuf,
+    state_path: PathBuf,
+    title: String,
+}
+
 fn to_minifb_scale(scale: u8) -> Scale {
     match scale {
         1 => Scale::X1,
@@ -85,6 +95,42 @@ fn load_boot_rom(path: Option<&Path>) -> Result<Option<[u8; 256]>, String> {
     Ok(Some(arr))
 }
 
+fn load_game(
+    rom_path: &Path,
+    boot_rom: Option<[u8; 256]>,
+    sample_rate: Option<u32>,
+) -> Result<LoadedGame, String> {
+    let rom_bytes = std::fs::read(rom_path)
+        .map_err(|e| format!("Failed to read ROM {}: {e}", rom_path.display()))?;
+    let mut cart = Cartridge::from_bytes(rom_bytes)?;
+
+    let sav_path = rom_path.with_extension("sav");
+    let state_path = rom_path.with_extension("state");
+    if cart.has_battery && sav_path.exists() {
+        if let Ok(data) = std::fs::read(&sav_path) {
+            cart.load_save_ram(&data);
+        }
+    }
+
+    let title = if cart.title.is_empty() {
+        "Game Boy (DMG-01)".to_string()
+    } else {
+        format!("Game Boy - {}", cart.title)
+    };
+
+    let mut gb = GameBoy::new(cart, boot_rom);
+    if let Some(rate) = sample_rate {
+        gb.set_sample_rate(rate);
+    }
+
+    Ok(LoadedGame {
+        gb,
+        sav_path,
+        state_path,
+        title,
+    })
+}
+
 fn save_battery_ram(gb: &GameBoy, sav_path: &Path) {
     if let Some(ram) = gb.bus.cartridge.save_ram() {
         if let Err(e) = std::fs::write(sav_path, ram) {
@@ -93,16 +139,60 @@ fn save_battery_ram(gb: &GameBoy, sav_path: &Path) {
     }
 }
 
-fn load_keybinds(args: &Args) -> Result<KeybindConfig, String> {
+fn resolve_keybinds_path(explicit: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p.to_path_buf();
+    }
+    if Path::new("keybinds.toml").exists() {
+        return PathBuf::from("keybinds.toml");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let in_app_bundle = std::env::current_exe()
+            .ok()
+            .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
+        let cwd_is_root = std::env::current_dir()
+            .ok()
+            .is_some_and(|p| p == Path::new("/"));
+        if in_app_bundle || cwd_is_root {
+            if let Ok(home) = std::env::var("HOME") {
+                return PathBuf::from(home)
+                    .join("Library/Application Support/GameBoyEmulator/keybinds.toml");
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let portable = dir.join("keybinds.toml");
+                if portable.exists() {
+                    return portable;
+                }
+            }
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata)
+                .join("GameBoyEmulator")
+                .join("keybinds.toml");
+        }
+    }
+
+    PathBuf::from("keybinds.toml")
+}
+
+fn load_keybinds(args: &Args, keybinds_path: &Path) -> Result<KeybindConfig, String> {
     let explicit_layout = match args.layout {
         LayoutChoice::Auto => None,
         other => Some(other.resolve()),
     };
 
     let mut should_save = false;
-    let mut cfg = if args.keybinds.exists() {
-        let content = std::fs::read_to_string(&args.keybinds)
-            .map_err(|e| format!("Failed to read {}: {e}", args.keybinds.display()))?;
+    let mut cfg = if keybinds_path.exists() {
+        let content = std::fs::read_to_string(keybinds_path)
+            .map_err(|e| format!("Failed to read {}: {e}", keybinds_path.display()))?;
         let loaded = KeybindConfig::from_toml(&content)?;
         if let Some(wanted) = explicit_layout {
             if wanted != loaded.layout {
@@ -128,13 +218,18 @@ fn load_keybinds(args: &Args) -> Result<KeybindConfig, String> {
     }
 
     if should_save {
-        save_keybinds(&args.keybinds, &cfg);
+        save_keybinds(keybinds_path, &cfg);
     }
 
     Ok(cfg)
 }
 
 fn save_keybinds(path: &Path, cfg: &KeybindConfig) {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     if let Err(e) = std::fs::write(path, cfg.to_toml()) {
         eprintln!("Warning: failed to save {}: {e}", path.display());
     }
@@ -147,6 +242,11 @@ fn blit_shades(shades: &[u8], colors: [u32; 4], rgb_buf: &mut [u32]) {
 }
 
 fn main() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    unsafe {
+        let _ = winapi::um::wincon::AttachConsole(winapi::um::wincon::ATTACH_PARENT_PROCESS);
+    }
+
     if let Err(e) = run() {
         eprintln!("Error: {e}");
         std::process::exit(1);
@@ -154,8 +254,13 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let args = Args::parse();
-    let mut keybinds = load_keybinds(&args)?;
+    let filtered_args: Vec<std::ffi::OsString> = std::env::args_os()
+        .filter(|a| !a.to_string_lossy().starts_with("-psn_"))
+        .collect();
+    let args = Args::parse_from(filtered_args);
+
+    let keybinds_path = resolve_keybinds_path(args.keybinds.as_deref());
+    let mut keybinds = load_keybinds(&args, &keybinds_path)?;
 
     if args.print_keys {
         print!("{}", keybinds.to_toml());
@@ -164,47 +269,31 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let Some(rom_path) = args.rom.as_ref() else {
-        if args.configure_keys {
-            return run_standalone_configurator(&args, &mut keybinds);
-        }
-        return Err("Missing <ROM> path (or pass --configure-keys / --print-keys)".to_string());
-    };
-
-    let rom_bytes = std::fs::read(rom_path)
-        .map_err(|e| format!("Failed to read ROM {}: {e}", rom_path.display()))?;
-    let mut cart = Cartridge::from_bytes(rom_bytes)?;
-
-    let sav_path = rom_path.with_extension("sav");
-    let state_path = rom_path.with_extension("state");
-    if cart.has_battery && sav_path.exists() {
-        if let Ok(data) = std::fs::read(&sav_path) {
-            cart.load_save_ram(&data);
-        }
+    if args.rom.is_none() && args.configure_keys {
+        return run_standalone_configurator(&args, &keybinds_path, &mut keybinds);
     }
 
     let boot_rom = load_boot_rom(args.boot_rom.as_deref())?;
-    let mut gb = GameBoy::new(cart, boot_rom);
-
     let mut audio = if args.mute {
         None
     } else {
         AudioOutput::try_new()
     };
-    if let Some(a) = &audio {
-        gb.set_sample_rate(a.sample_rate);
-    }
+    let sample_rate = audio.as_ref().map(|a| a.sample_rate);
+
+    let mut active_game = match args.rom.as_deref() {
+        Some(rom_path) => Some(load_game(rom_path, boot_rom, sample_rate)?),
+        None => None,
+    };
 
     println!("{}", keybinds.summary_banner());
 
-    let title = if gb.bus.cartridge.title.is_empty() {
-        "Game Boy (DMG-01)".to_string()
-    } else {
-        format!("Game Boy - {}", gb.bus.cartridge.title)
-    };
+    let initial_title = active_game
+        .as_ref()
+        .map_or_else(|| "Game Boy (DMG-01)".to_string(), |g| g.title.clone());
 
     let mut window = Window::new(
-        &title,
+        &initial_title,
         SCREEN_WIDTH,
         SCREEN_HEIGHT,
         WindowOptions {
@@ -218,16 +307,17 @@ fn run() -> Result<(), String> {
     let mut palette = args.palette;
     let mut muted = args.mute;
     let mut rgb_buf = vec![0u32; SCREEN_WIDTH * SCREEN_HEIGHT];
-    let mut menu_shades = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
-    let mut menu = args.configure_keys.then(KeybindMenu::new);
+    let mut overlay_shades = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+    let mut menu: Option<KeybindMenu> = None;
+    let mut launcher_status: Option<String> = None;
 
     while window.is_open() {
         let frame_start = Instant::now();
 
         if let Some(active_menu) = menu.as_mut() {
             if active_menu.update(&window, &mut keybinds) {
-                active_menu.render(&keybinds, &mut menu_shades);
-                blit_shades(&menu_shades, palette.colors(), &mut rgb_buf);
+                active_menu.render(&keybinds, &mut overlay_shades);
+                blit_shades(&overlay_shades, palette.colors(), &mut rgb_buf);
                 window
                     .update_with_buffer(&rgb_buf, SCREEN_WIDTH, SCREEN_HEIGHT)
                     .map_err(|e| format!("Window update failed: {e}"))?;
@@ -235,8 +325,8 @@ fn run() -> Result<(), String> {
                 continue;
             }
             if active_menu.dirty {
-                save_keybinds(&args.keybinds, &keybinds);
-                println!("Saved keybinds to {}", args.keybinds.display());
+                save_keybinds(&keybinds_path, &keybinds);
+                println!("Saved keybinds to {}", keybinds_path.display());
             }
             menu = None;
             continue;
@@ -249,23 +339,70 @@ fn run() -> Result<(), String> {
             menu = Some(KeybindMenu::new());
             continue;
         }
+
+        let cmd_or_ctrl = window.is_key_down(Key::LeftSuper)
+            || window.is_key_down(Key::RightSuper)
+            || window.is_key_down(Key::LeftCtrl)
+            || window.is_key_down(Key::RightCtrl);
+        let open_shortcut = window.is_key_pressed(Key::F2, KeyRepeat::No)
+            || (cmd_or_ctrl && window.is_key_pressed(Key::O, KeyRepeat::No));
+        let launcher_open = active_game.is_none()
+            && (window.is_key_pressed(Key::Enter, KeyRepeat::No)
+                || window.is_key_pressed(Key::O, KeyRepeat::No));
+
+        if open_shortcut || launcher_open {
+            if let Some(picked_path) = dialog::pick_rom_file() {
+                if let Some(prev) = &active_game {
+                    save_battery_ram(&prev.gb, &prev.sav_path);
+                }
+                match load_game(&picked_path, boot_rom, sample_rate) {
+                    Ok(new_game) => {
+                        window.set_title(&new_game.title);
+                        active_game = Some(new_game);
+                        launcher_status = None;
+                    }
+                    Err(err) => {
+                        launcher_status = Some("INVALID ROM FILE".to_string());
+                        eprintln!("Error loading ROM: {err}");
+                    }
+                }
+            }
+            continue;
+        }
+
         if keybinds.is_pressed(&window, Action::Palette) {
             palette = palette.next();
         }
         if keybinds.is_pressed(&window, Action::Mute) {
             muted = !muted;
         }
+
+        let Some(game) = active_game.as_mut() else {
+            overlay::render_home_screen(
+                keybinds.layout.display_name(),
+                muted,
+                launcher_status.as_deref(),
+                &mut overlay_shades,
+            );
+            blit_shades(&overlay_shades, palette.colors(), &mut rgb_buf);
+            window
+                .update_with_buffer(&rgb_buf, SCREEN_WIDTH, SCREEN_HEIGHT)
+                .map_err(|e| format!("Window update failed: {e}"))?;
+            std::thread::sleep(FRAME_DURATION);
+            continue;
+        };
+
         if keybinds.is_pressed(&window, Action::QuickSave) {
-            if let Ok(bytes) = bincode::serialize(&gb) {
-                let _ = std::fs::write(&state_path, bytes);
+            if let Ok(bytes) = bincode::serialize(&game.gb) {
+                let _ = std::fs::write(&game.state_path, bytes);
             }
         }
         if keybinds.is_pressed(&window, Action::QuickLoad) {
-            if let Ok(bytes) = std::fs::read(&state_path) {
+            if let Ok(bytes) = std::fs::read(&game.state_path) {
                 if let Ok(loaded) = bincode::deserialize::<GameBoy>(&bytes) {
-                    gb = loaded;
-                    if let Some(a) = &audio {
-                        gb.set_sample_rate(a.sample_rate);
+                    game.gb = loaded;
+                    if let Some(rate) = sample_rate {
+                        game.gb.set_sample_rate(rate);
                     }
                 }
             }
@@ -273,7 +410,7 @@ fn run() -> Result<(), String> {
 
         for &action in &Action::ALL[..8] {
             if let Some(btn) = action.gb_button() {
-                gb.set_button(btn, keybinds.is_down(&window, action));
+                game.gb.set_button(btn, keybinds.is_down(&window, action));
             }
         }
 
@@ -284,14 +421,14 @@ fn run() -> Result<(), String> {
             if args.doctor {
                 let mut t = 0u32;
                 while t < gb_core::gameboy::T_CYCLES_PER_FRAME {
-                    println!("{}", gb.cpu.doctor_line(&gb.bus));
-                    t += (gb.step() as u32) * 4;
+                    println!("{}", game.gb.cpu.doctor_line(&game.gb.bus));
+                    t += (game.gb.step() as u32) * 4;
                 }
             } else {
-                gb.run_frame();
+                game.gb.run_frame();
             }
 
-            let samples = gb.drain_audio_samples();
+            let samples = game.gb.drain_audio_samples();
             if let Some(a) = &mut audio {
                 if !muted && !turbo {
                     a.push_samples(&samples);
@@ -299,7 +436,7 @@ fn run() -> Result<(), String> {
             }
         }
 
-        blit_shades(gb.framebuffer(), palette.colors(), &mut rgb_buf);
+        blit_shades(game.gb.framebuffer(), palette.colors(), &mut rgb_buf);
         window
             .update_with_buffer(&rgb_buf, SCREEN_WIDTH, SCREEN_HEIGHT)
             .map_err(|e| format!("Window update failed: {e}"))?;
@@ -317,11 +454,17 @@ fn run() -> Result<(), String> {
         }
     }
 
-    save_battery_ram(&gb, &sav_path);
+    if let Some(game) = &active_game {
+        save_battery_ram(&game.gb, &game.sav_path);
+    }
     Ok(())
 }
 
-fn run_standalone_configurator(args: &Args, keybinds: &mut KeybindConfig) -> Result<(), String> {
+fn run_standalone_configurator(
+    args: &Args,
+    keybinds_path: &Path,
+    keybinds: &mut KeybindConfig,
+) -> Result<(), String> {
     let mut window = Window::new(
         "Game Boy - Keybind Configurator",
         SCREEN_WIDTH,
@@ -350,9 +493,9 @@ fn run_standalone_configurator(args: &Args, keybinds: &mut KeybindConfig) -> Res
         std::thread::sleep(FRAME_DURATION);
     }
 
-    if menu.dirty || !args.keybinds.exists() {
-        save_keybinds(&args.keybinds, keybinds);
-        println!("Saved keybinds to {}", args.keybinds.display());
+    if menu.dirty || !keybinds_path.exists() {
+        save_keybinds(keybinds_path, keybinds);
+        println!("Saved keybinds to {}", keybinds_path.display());
     }
     Ok(())
 }
