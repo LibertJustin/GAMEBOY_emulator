@@ -52,6 +52,14 @@ impl GameBoy {
         self.bus.ppu.framebuffer()
     }
 
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        self.bus.apu.set_sample_rate(sample_rate);
+    }
+
+    pub fn drain_audio_samples(&mut self) -> Vec<f32> {
+        self.bus.apu.drain_samples()
+    }
+
     pub fn serial_output(&self) -> String {
         self.bus.serial.output_string()
     }

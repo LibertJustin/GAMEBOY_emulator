@@ -76,8 +76,8 @@ Returning total instruction cycles *after* an instruction completes is sufficien
 Instead, the bus exposes two CPU-facing accessors alongside a side-effect-free debugger reader:
 
 * `bus.read_byte(addr) -> u8`: Pure inspection read (no clock advancement).
-* `bus.cpu_read(addr) -> u8`: Reads `addr` at the start of the M-cycle, then calls `bus.tick_m_cycle()` (advancing Timer, PPU, APU, Serial, and DMA by 4 T-cycles).
-* `bus.cpu_write(addr, val)`: Calls `bus.tick_m_cycle()` first, then commits `write_byte(addr, val)` at the end of the M-cycle.
+* `bus.cpu_read(addr) -> u8`: Advances hardware by 2 T-cycles, reads `addr` at `T2`, then advances the remaining 2 T-cycles (total 1 M-cycle).
+* `bus.cpu_write(addr, val)`: Advances hardware by 2 T-cycles, commits `write_byte(addr, val)` at `T2`, then advances the remaining 2 T-cycles.
 * Internal CPU delays (e.g., 16-bit `INC rr`, branch taken, `PUSH`, `CALL`, `ADD HL, rr`) explicitly call `bus.tick_m_cycle()`.
 
 ---

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::apu::Apu;
 use crate::cartridge::Cartridge;
 use crate::interrupts::{Interrupt, InterruptController};
 use crate::joypad::Joypad;
@@ -16,6 +17,7 @@ pub struct Bus {
     pub serial: Serial,
     pub joypad: Joypad,
     pub ppu: Ppu,
+    pub apu: Apu,
 
     wram: Vec<u8>,
     hram: Vec<u8>,
@@ -39,6 +41,7 @@ impl Bus {
             serial: Serial::new(),
             joypad: Joypad::new(),
             ppu: Ppu::new(boot_enabled),
+            apu: Apu::new(),
             wram: vec![0x00; 0x2000],
             hram: vec![0x00; 0x7F],
             io_stub: vec![0xFF; 0x80],
@@ -66,8 +69,11 @@ impl Bus {
             0xFF01..=0xFF02 => self.serial.read(addr),
             0xFF04..=0xFF07 => self.timer.read(addr),
             0xFF0F => self.interrupts.read_if(),
+            0xFF10..=0xFF3F => self.apu.read(addr),
             0xFF40..=0xFF45 | 0xFF47..=0xFF4B => self.ppu.read_reg(addr),
-            0xFF00..=0xFF7F => self.io_stub[(addr - 0xFF00) as usize],
+            0xFF03 | 0xFF08..=0xFF0E | 0xFF46 | 0xFF4C..=0xFF7F => {
+                self.io_stub[(addr - 0xFF00) as usize]
+            }
             0xFF80..=0xFFFE => self.hram[(addr - 0xFF80) as usize],
             0xFFFF => self.interrupts.ie,
         }
@@ -87,6 +93,7 @@ impl Bus {
             0xFF01..=0xFF02 => self.serial.write(addr, val),
             0xFF04..=0xFF07 => self.timer.write(addr, val),
             0xFF0F => self.interrupts.write_if(val),
+            0xFF10..=0xFF3F => self.apu.write(addr, val),
             0xFF40..=0xFF45 | 0xFF47..=0xFF4B => {
                 if self.ppu.write_reg(addr, val) {
                     self.interrupts.request(Interrupt::Stat);
@@ -105,7 +112,9 @@ impl Bus {
                     self.boot_rom_enabled = false;
                 }
             }
-            0xFF00..=0xFF7F => self.io_stub[(addr - 0xFF00) as usize] = val,
+            0xFF03 | 0xFF08..=0xFF0E | 0xFF4C..=0xFF4F | 0xFF51..=0xFF7F => {
+                self.io_stub[(addr - 0xFF00) as usize] = val;
+            }
             0xFF80..=0xFFFE => self.hram[(addr - 0xFF80) as usize] = val,
             0xFFFF => self.interrupts.ie = val,
         }
@@ -134,6 +143,7 @@ impl Bus {
     fn tick_t_cycles(&mut self, t: u16) {
         self.total_t_cycles += t as u64;
         self.cartridge.tick(t);
+        self.apu.tick(t);
         if let Some(irq) = self.timer.tick(t) {
             self.interrupts.request(irq);
         }

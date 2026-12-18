@@ -48,9 +48,7 @@ impl Mbc1 {
     }
 
     fn effective_ram_bank(&self) -> usize {
-        if self.ram_banks == 0 {
-            0
-        } else if self.mode == 0 {
+        if self.ram_banks == 0 || self.mode == 0 {
             0
         } else {
             (self.bank_high as usize) % self.ram_banks

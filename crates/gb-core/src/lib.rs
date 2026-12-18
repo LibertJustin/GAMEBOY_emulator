@@ -1,5 +1,6 @@
 //! Pure-Rust Nintendo Game Boy (DMG-01) hardware emulation core.
 
+pub mod apu;
 pub mod bus;
 pub mod cartridge;
 pub mod cpu;
