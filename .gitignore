@@ -4,6 +4,7 @@
 # Emulator runtime artifacts
 **/*.sav
 **/*.state
+/keybinds.toml
 .DS_Store
 
 # Downloaded test ROMs (fetch via scripts/fetch_test_roms.sh)
@@ -12,3 +13,4 @@ crates/gb-core/tests/roms/
 conv
 .gitignore
 gitignore_reset
+/roms/*

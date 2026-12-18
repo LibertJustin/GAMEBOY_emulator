@@ -266,25 +266,45 @@ cargo run --release -p gb-desktop -- path/to/rom.gb
 ### CLI Options
 
 ```text
-gb-desktop <ROM> [OPTIONS]
+gb-desktop [ROM] [OPTIONS]
   --scale <1..8>         Window integer scale factor (default: 4)
   --palette <NAME>       Color palette: classic | pocket | light | bgb (default: classic)
+  --layout <LAYOUT>      Keyboard layout: auto | azerty | qwerty | qwertz (default: auto)
+  --keybinds <PATH>      Path to persistent keybindings TOML file (default: keybinds.toml)
+  --bind <ACTION=KEYS>   Override any binding (e.g. --bind up=Z,Up --bind b=W)
+  --configure-keys       Open the interactive on-screen keybind configurator
+  --print-keys           Print the resolved keybindings TOML and exit
   --boot-rom <PATH>      Optional 256-byte DMG boot ROM
   --mute                 Start with audio muted
   --doctor               Print Game Boy Doctor CPU trace to stdout
 ```
 
-### Default Controls
+### Choosing Your Keyboard Layout & Customizing Keybinds
 
-| Key | Action |
-| :--- | :--- |
-| `Arrow Keys` / `WASD` | D-Pad |
-| `X` / `K` | **A** Button |
-| `Z` / `J` | **B** Button |
-| `Enter` | **Start** |
-| `Right Shift` / `Backspace` | **Select** |
-| `Space` *(hold)* | Fast-Forward (Turbo) |
-| `P` | Cycle DMG Color Palette |
-| `M` | Mute / Unmute Audio |
-| `F5` / `F9` | Quick Save / Quick Load State |
-| `Esc` | Save `.sav` and Exit |
+* **Automatic & Preset Layouts:** On startup, `--layout auto` detects your OS layout (macOS / Linux) and translates physical key positions accurately for **AZERTY**, **QWERTY**, or **QWERTZ**. You can also force a layout explicitly (saved to `keybinds.toml`):
+  ```sh
+  cargo run --release -p gb-desktop -- --layout azerty path/to/rom.gb
+  ```
+* **Interactive On-Screen Configurator (`F1` or `--configure-keys`):** Press `F1` at any time in-game (or run `cargo run -p gb-desktop -- --configure-keys`) to open the visual keybind menu:
+  * `Up`/`Down`: Select action
+  * `Tab`: Switch layout preset (`AZERTY` / `QWERTY` / `QWERTZ`)
+  * `Enter`: Press any key to replace binding (`Right` or `Shift+Enter`: add secondary key)
+  * `Backspace`: Reset selected action to layout default
+  * `Esc`: Save to `keybinds.toml` and return to game
+* **CLI Overrides & Config File:** Pass `--bind a=Space,K` or edit `keybinds.toml` directly using the key labels printed on your keyboard.
+
+### Default Controls (AZERTY vs QWERTY)
+
+| Action | AZERTY Default | QWERTY Default |
+| :--- | :--- | :--- |
+| **D-Pad (Up / Left / Down / Right)** | `Z` / `Q` / `S` / `D` *(or Arrow Keys)* | `W` / `A` / `S` / `D` *(or Arrow Keys)* |
+| **A** Button | `X` / `K` | `X` / `K` |
+| **B** Button | `W` / `J` | `Z` / `J` |
+| **Start** | `Enter` | `Enter` |
+| **Select** | `Right Shift` / `Backspace` | `Right Shift` / `Backspace` |
+| **Turbo (Fast-Forward)** | `Space` *(hold)* | `Space` *(hold)* |
+| **Cycle DMG Palette** | `P` | `P` |
+| **Mute / Unmute Audio** | `M` | `M` |
+| **Quick Save / Load State** | `F5` / `F9` | `F5` / `F9` |
+| **Keybind Configurator** | `F1` | `F1` |
+| **Save `.sav` and Exit** | `Esc` | `Esc` |

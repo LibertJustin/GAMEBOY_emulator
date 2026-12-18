@@ -1,14 +1,18 @@
 mod audio;
+mod input;
+mod overlay;
 mod palette;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use gb_core::{Button, Cartridge, GameBoy, SCREEN_HEIGHT, SCREEN_WIDTH};
-use minifb::{Key, KeyRepeat, Scale, Window, WindowOptions};
+use gb_core::{Cartridge, GameBoy, SCREEN_HEIGHT, SCREEN_WIDTH};
+use minifb::{Scale, Window, WindowOptions};
 
 use audio::AudioOutput;
+use input::{Action, KeybindConfig, KeyboardLayout, LayoutChoice};
+use overlay::KeybindMenu;
 use palette::Palette;
 
 const FRAME_DURATION: Duration = Duration::from_nanos(16_742_706); // ~59.7275 Hz
@@ -16,8 +20,8 @@ const FRAME_DURATION: Duration = Duration::from_nanos(16_742_706); // ~59.7275 H
 #[derive(Parser, Debug)]
 #[command(name = "gb-desktop", about = "Game Boy (DMG-01) Emulator")]
 struct Args {
-    /// Path to a .gb ROM file
-    rom: PathBuf,
+    /// Path to a .gb ROM file (optional with --configure-keys or --print-keys)
+    rom: Option<PathBuf>,
 
     /// Window integer scale factor (1..8)
     #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=8))]
@@ -26,6 +30,26 @@ struct Args {
     /// Initial DMG color palette
     #[arg(long, value_enum, default_value_t = Palette::Classic)]
     palette: Palette,
+
+    /// Keyboard layout preset (auto detects OS layout: azerty, qwerty, qwertz)
+    #[arg(long, value_enum, default_value_t = LayoutChoice::Auto)]
+    layout: LayoutChoice,
+
+    /// Path to persistent keybindings TOML file
+    #[arg(long, default_value = "keybinds.toml")]
+    keybinds: PathBuf,
+
+    /// Override a keybinding (repeatable, e.g. --bind up=Z,Up --bind b=W)
+    #[arg(long = "bind", value_name = "ACTION=KEYS")]
+    bind: Vec<String>,
+
+    /// Open the interactive keybind configurator on startup
+    #[arg(long)]
+    configure_keys: bool,
+
+    /// Print the resolved keybindings (TOML) to stdout
+    #[arg(long)]
+    print_keys: bool,
 
     /// Optional 256-byte DMG boot ROM
     #[arg(long)]
@@ -69,6 +93,59 @@ fn save_battery_ram(gb: &GameBoy, sav_path: &Path) {
     }
 }
 
+fn load_keybinds(args: &Args) -> Result<KeybindConfig, String> {
+    let explicit_layout = match args.layout {
+        LayoutChoice::Auto => None,
+        other => Some(other.resolve()),
+    };
+
+    let mut should_save = false;
+    let mut cfg = if args.keybinds.exists() {
+        let content = std::fs::read_to_string(&args.keybinds)
+            .map_err(|e| format!("Failed to read {}: {e}", args.keybinds.display()))?;
+        let loaded = KeybindConfig::from_toml(&content)?;
+        if let Some(wanted) = explicit_layout {
+            if wanted != loaded.layout {
+                should_save = true;
+                KeybindConfig::preset(wanted)
+            } else {
+                loaded
+            }
+        } else {
+            loaded
+        }
+    } else {
+        let layout = explicit_layout.unwrap_or_else(KeyboardLayout::detect_system);
+        if explicit_layout.is_some() || !args.bind.is_empty() {
+            should_save = true;
+        }
+        KeybindConfig::preset(layout)
+    };
+
+    for spec in &args.bind {
+        cfg.apply_cli_bind(spec)?;
+        should_save = true;
+    }
+
+    if should_save {
+        save_keybinds(&args.keybinds, &cfg);
+    }
+
+    Ok(cfg)
+}
+
+fn save_keybinds(path: &Path, cfg: &KeybindConfig) {
+    if let Err(e) = std::fs::write(path, cfg.to_toml()) {
+        eprintln!("Warning: failed to save {}: {e}", path.display());
+    }
+}
+
+fn blit_shades(shades: &[u8], colors: [u32; 4], rgb_buf: &mut [u32]) {
+    for (dst, &shade) in rgb_buf.iter_mut().zip(shades.iter()) {
+        *dst = colors[(shade & 0x03) as usize];
+    }
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("Error: {e}");
@@ -78,13 +155,28 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args = Args::parse();
+    let mut keybinds = load_keybinds(&args)?;
 
-    let rom_bytes = std::fs::read(&args.rom)
-        .map_err(|e| format!("Failed to read ROM {}: {e}", args.rom.display()))?;
+    if args.print_keys {
+        print!("{}", keybinds.to_toml());
+        if args.rom.is_none() && !args.configure_keys {
+            return Ok(());
+        }
+    }
+
+    let Some(rom_path) = args.rom.as_ref() else {
+        if args.configure_keys {
+            return run_standalone_configurator(&args, &mut keybinds);
+        }
+        return Err("Missing <ROM> path (or pass --configure-keys / --print-keys)".to_string());
+    };
+
+    let rom_bytes = std::fs::read(rom_path)
+        .map_err(|e| format!("Failed to read ROM {}: {e}", rom_path.display()))?;
     let mut cart = Cartridge::from_bytes(rom_bytes)?;
 
-    let sav_path = args.rom.with_extension("sav");
-    let state_path = args.rom.with_extension("state");
+    let sav_path = rom_path.with_extension("sav");
+    let state_path = rom_path.with_extension("state");
     if cart.has_battery && sav_path.exists() {
         if let Ok(data) = std::fs::read(&sav_path) {
             cart.load_save_ram(&data);
@@ -102,6 +194,8 @@ fn run() -> Result<(), String> {
     if let Some(a) = &audio {
         gb.set_sample_rate(a.sample_rate);
     }
+
+    println!("{}", keybinds.summary_banner());
 
     let title = if gb.bus.cartridge.title.is_empty() {
         "Game Boy (DMG-01)".to_string()
@@ -124,40 +218,49 @@ fn run() -> Result<(), String> {
     let mut palette = args.palette;
     let mut muted = args.mute;
     let mut rgb_buf = vec![0u32; SCREEN_WIDTH * SCREEN_HEIGHT];
+    let mut menu_shades = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+    let mut menu = args.configure_keys.then(KeybindMenu::new);
 
-    let key_bindings: &[(Key, Button)] = &[
-        (Key::Right, Button::Right),
-        (Key::D, Button::Right),
-        (Key::Left, Button::Left),
-        (Key::A, Button::Left),
-        (Key::Up, Button::Up),
-        (Key::W, Button::Up),
-        (Key::Down, Button::Down),
-        (Key::S, Button::Down),
-        (Key::X, Button::A),
-        (Key::K, Button::A),
-        (Key::Z, Button::B),
-        (Key::J, Button::B),
-        (Key::Enter, Button::Start),
-        (Key::RightShift, Button::Select),
-        (Key::Backspace, Button::Select),
-    ];
-
-    while window.is_open() && !window.is_key_down(Key::Escape) {
+    while window.is_open() {
         let frame_start = Instant::now();
 
-        if window.is_key_pressed(Key::P, KeyRepeat::No) {
+        if let Some(active_menu) = menu.as_mut() {
+            if active_menu.update(&window, &mut keybinds) {
+                active_menu.render(&keybinds, &mut menu_shades);
+                blit_shades(&menu_shades, palette.colors(), &mut rgb_buf);
+                window
+                    .update_with_buffer(&rgb_buf, SCREEN_WIDTH, SCREEN_HEIGHT)
+                    .map_err(|e| format!("Window update failed: {e}"))?;
+                std::thread::sleep(FRAME_DURATION);
+                continue;
+            }
+            if active_menu.dirty {
+                save_keybinds(&args.keybinds, &keybinds);
+                println!("Saved keybinds to {}", args.keybinds.display());
+            }
+            menu = None;
+            continue;
+        }
+
+        if keybinds.is_down(&window, Action::Quit) {
+            break;
+        }
+        if keybinds.is_pressed(&window, Action::Configure) {
+            menu = Some(KeybindMenu::new());
+            continue;
+        }
+        if keybinds.is_pressed(&window, Action::Palette) {
             palette = palette.next();
         }
-        if window.is_key_pressed(Key::M, KeyRepeat::No) {
+        if keybinds.is_pressed(&window, Action::Mute) {
             muted = !muted;
         }
-        if window.is_key_pressed(Key::F5, KeyRepeat::No) {
+        if keybinds.is_pressed(&window, Action::QuickSave) {
             if let Ok(bytes) = bincode::serialize(&gb) {
                 let _ = std::fs::write(&state_path, bytes);
             }
         }
-        if window.is_key_pressed(Key::F9, KeyRepeat::No) {
+        if keybinds.is_pressed(&window, Action::QuickLoad) {
             if let Ok(bytes) = std::fs::read(&state_path) {
                 if let Ok(loaded) = bincode::deserialize::<GameBoy>(&bytes) {
                     gb = loaded;
@@ -168,24 +271,13 @@ fn run() -> Result<(), String> {
             }
         }
 
-        // Update joypad state
-        for &btn in &[
-            Button::Right,
-            Button::Left,
-            Button::Up,
-            Button::Down,
-            Button::A,
-            Button::B,
-            Button::Select,
-            Button::Start,
-        ] {
-            let pressed = key_bindings
-                .iter()
-                .any(|&(k, b)| b == btn && window.is_key_down(k));
-            gb.set_button(btn, pressed);
+        for &action in &Action::ALL[..8] {
+            if let Some(btn) = action.gb_button() {
+                gb.set_button(btn, keybinds.is_down(&window, action));
+            }
         }
 
-        let turbo = window.is_key_down(Key::Space);
+        let turbo = keybinds.is_down(&window, Action::Turbo);
         let frames_this_tick = if turbo { 4 } else { 1 };
 
         for _ in 0..frames_this_tick {
@@ -207,11 +299,7 @@ fn run() -> Result<(), String> {
             }
         }
 
-        let colors = palette.colors();
-        for (dst, &shade) in rgb_buf.iter_mut().zip(gb.framebuffer().iter()) {
-            *dst = colors[(shade & 0x03) as usize];
-        }
-
+        blit_shades(gb.framebuffer(), palette.colors(), &mut rgb_buf);
         window
             .update_with_buffer(&rgb_buf, SCREEN_WIDTH, SCREEN_HEIGHT)
             .map_err(|e| format!("Window update failed: {e}"))?;
@@ -230,5 +318,41 @@ fn run() -> Result<(), String> {
     }
 
     save_battery_ram(&gb, &sav_path);
+    Ok(())
+}
+
+fn run_standalone_configurator(args: &Args, keybinds: &mut KeybindConfig) -> Result<(), String> {
+    let mut window = Window::new(
+        "Game Boy - Keybind Configurator",
+        SCREEN_WIDTH,
+        SCREEN_HEIGHT,
+        WindowOptions {
+            scale: to_minifb_scale(args.scale),
+            ..WindowOptions::default()
+        },
+    )
+    .map_err(|e| format!("Failed to open window: {e}"))?;
+
+    let mut menu = KeybindMenu::new();
+    let mut menu_shades = vec![0u8; SCREEN_WIDTH * SCREEN_HEIGHT];
+    let mut rgb_buf = vec![0u32; SCREEN_WIDTH * SCREEN_HEIGHT];
+    let colors = args.palette.colors();
+
+    while window.is_open() {
+        if !menu.update(&window, keybinds) {
+            break;
+        }
+        menu.render(keybinds, &mut menu_shades);
+        blit_shades(&menu_shades, colors, &mut rgb_buf);
+        window
+            .update_with_buffer(&rgb_buf, SCREEN_WIDTH, SCREEN_HEIGHT)
+            .map_err(|e| format!("Window update failed: {e}"))?;
+        std::thread::sleep(FRAME_DURATION);
+    }
+
+    if menu.dirty || !args.keybinds.exists() {
+        save_keybinds(&args.keybinds, keybinds);
+        println!("Saved keybinds to {}", args.keybinds.display());
+    }
     Ok(())
 }
