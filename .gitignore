@@ -1,0 +1,10 @@
+# Rust build artifacts
+/target/
+
+# Emulator runtime artifacts
+**/*.sav
+**/*.state
+.DS_Store
+
+# Downloaded test ROMs (fetch via scripts/fetch_test_roms.sh)
+crates/gb-core/tests/roms/
