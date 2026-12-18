@@ -1,0 +1,12 @@
+[package]
+name = "gb-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cycle-ticked Nintendo Game Boy (DMG-01) hardware emulation core"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+png = "0.17"
