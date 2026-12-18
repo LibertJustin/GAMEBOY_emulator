@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cartridge::Cartridge;
-use crate::interrupts::InterruptController;
+use crate::interrupts::{Interrupt, InterruptController};
 use crate::joypad::Joypad;
+use crate::ppu::Ppu;
 use crate::serial::Serial;
 use crate::timer::Timer;
 
@@ -14,11 +15,10 @@ pub struct Bus {
     pub timer: Timer,
     pub serial: Serial,
     pub joypad: Joypad,
+    pub ppu: Ppu,
 
     wram: Vec<u8>,
     hram: Vec<u8>,
-    vram: Vec<u8>,
-    oam: Vec<u8>,
     io_stub: Vec<u8>,
 
     /// Optional 256-byte DMG boot ROM overlaid at `0x0000..=0x00FF`.
@@ -38,10 +38,9 @@ impl Bus {
             timer: Timer::new(),
             serial: Serial::new(),
             joypad: Joypad::new(),
+            ppu: Ppu::new(boot_enabled),
             wram: vec![0x00; 0x2000],
             hram: vec![0x00; 0x7F],
-            vram: vec![0x00; 0x2000],
-            oam: vec![0x00; 0xA0],
             io_stub: vec![0xFF; 0x80],
             boot_rom: boot_rom.map(|b| b.to_vec()),
             boot_rom_enabled: boot_enabled,
@@ -57,17 +56,17 @@ impl Bus {
                 .as_ref()
                 .map_or_else(|| self.cartridge.read_rom(addr), |b| b[addr as usize]),
             0x0000..=0x7FFF => self.cartridge.read_rom(addr),
-            0x8000..=0x9FFF => self.vram[(addr - 0x8000) as usize],
+            0x8000..=0x9FFF => self.ppu.read_vram(addr),
             0xA000..=0xBFFF => self.cartridge.read_ram(addr),
             0xC000..=0xDFFF => self.wram[(addr - 0xC000) as usize],
             0xE000..=0xFDFF => self.wram[(addr - 0xE000) as usize],
-            0xFE00..=0xFE9F => self.oam[(addr - 0xFE00) as usize],
+            0xFE00..=0xFE9F => self.ppu.read_oam(addr),
             0xFEA0..=0xFEFF => 0xFF,
             0xFF00 => self.joypad.read(),
             0xFF01..=0xFF02 => self.serial.read(addr),
             0xFF04..=0xFF07 => self.timer.read(addr),
             0xFF0F => self.interrupts.read_if(),
-            0xFF44 => 0x90, // Stub LY for pre-PPU CPU tests
+            0xFF40..=0xFF45 | 0xFF47..=0xFF4B => self.ppu.read_reg(addr),
             0xFF00..=0xFF7F => self.io_stub[(addr - 0xFF00) as usize],
             0xFF80..=0xFFFE => self.hram[(addr - 0xFF80) as usize],
             0xFFFF => self.interrupts.ie,
@@ -78,22 +77,27 @@ impl Bus {
     pub fn write_byte(&mut self, addr: u16, val: u8) {
         match addr {
             0x0000..=0x7FFF => self.cartridge.write_rom(addr, val),
-            0x8000..=0x9FFF => self.vram[(addr - 0x8000) as usize] = val,
+            0x8000..=0x9FFF => self.ppu.write_vram(addr, val),
             0xA000..=0xBFFF => self.cartridge.write_ram(addr, val),
             0xC000..=0xDFFF => self.wram[(addr - 0xC000) as usize] = val,
             0xE000..=0xFDFF => self.wram[(addr - 0xE000) as usize] = val,
-            0xFE00..=0xFE9F => self.oam[(addr - 0xFE00) as usize] = val,
+            0xFE00..=0xFE9F => self.ppu.write_oam(addr, val),
             0xFEA0..=0xFEFF => {}
             0xFF00 => self.joypad.write(val),
             0xFF01..=0xFF02 => self.serial.write(addr, val),
             0xFF04..=0xFF07 => self.timer.write(addr, val),
             0xFF0F => self.interrupts.write_if(val),
+            0xFF40..=0xFF45 | 0xFF47..=0xFF4B => {
+                if self.ppu.write_reg(addr, val) {
+                    self.interrupts.request(Interrupt::Stat);
+                }
+            }
             0xFF46 => {
                 // OAM DMA transfer
                 let base = (val as u16) << 8;
                 for i in 0..0xA0u16 {
                     let b = self.read_byte(base + i);
-                    self.oam[i as usize] = b;
+                    self.ppu.dma_write_oam(i as usize, b);
                 }
             }
             0xFF50 => {
@@ -134,6 +138,13 @@ impl Bus {
         }
         if let Some(irq) = self.serial.tick(t) {
             self.interrupts.request(irq);
+        }
+        let (vblank, stat) = self.ppu.tick(t);
+        if vblank {
+            self.interrupts.request(Interrupt::VBlank);
+        }
+        if stat {
+            self.interrupts.request(Interrupt::Stat);
         }
     }
 }

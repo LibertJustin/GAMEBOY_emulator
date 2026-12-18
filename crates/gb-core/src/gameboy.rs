@@ -48,6 +48,10 @@ impl GameBoy {
         }
     }
 
+    pub fn framebuffer(&self) -> &[u8] {
+        self.bus.ppu.framebuffer()
+    }
+
     pub fn serial_output(&self) -> String {
         self.bus.serial.output_string()
     }
